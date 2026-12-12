@@ -88,7 +88,7 @@ class CodexParserTest(unittest.TestCase):
             token_count_line(2000, 900, 70),
         ])
         for f in (fa, fb):
-            row, _ = codex_collector.parse_file(f)
+            row, _, _ = codex_collector.parse_file(f)
             codex_collector.insert_row(self.conn, row)
         rows = self._codex_rows()
         self.assertEqual([r[0] for r in rows], [UUID_A, UUID_B])
@@ -98,7 +98,7 @@ class CodexParserTest(unittest.TestCase):
 
     def test_session_id_is_filename_uuid_even_without_meta(self):
         f = write_rollout(self.root, UUID_A, [token_count_line(500, 0, 10)])
-        row, _ = codex_collector.parse_file(f)
+        row, _, _ = codex_collector.parse_file(f)
         self.assertEqual(row["session_id"], UUID_A)
 
     def test_cwd_comes_from_files_own_first_meta(self):
@@ -106,7 +106,7 @@ class CodexParserTest(unittest.TestCase):
             meta_line(UUID_A, cwd="/own"), meta_line(PARENT, cwd="/parent"),
             token_count_line(100, 0, 5),
         ])
-        row, _ = codex_collector.parse_file(f)
+        row, _, _ = codex_collector.parse_file(f)
         self.assertEqual(row["cwd"], "/own")
 
     def test_last_token_count_wins_cumulative(self):
@@ -115,7 +115,7 @@ class CodexParserTest(unittest.TestCase):
             token_count_line(100, 0, 5, ts="2026-08-05T10:01:00.000Z"),
             token_count_line(900, 300, 42, ts="2026-08-05T10:09:00.000Z"),
         ])
-        row, _ = codex_collector.parse_file(f)
+        row, _, _ = codex_collector.parse_file(f)
         self.assertEqual(
             (row["input_tokens"], row["cache_read_tokens"], row["output_tokens"]),
             (600, 300, 42),
@@ -124,7 +124,7 @@ class CodexParserTest(unittest.TestCase):
 
     def test_no_token_count_returns_none(self):
         f = write_rollout(self.root, UUID_A, [meta_line(UUID_A)])
-        self.assertEqual(codex_collector.parse_file(f), (None, None))
+        self.assertEqual(codex_collector.parse_file(f), (None, None, []))
 
     def test_unreadable_file_raises_oserror(self):
         # Fail-closed contract: the caller must be able to see the failure and

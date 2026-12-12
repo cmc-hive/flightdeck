@@ -9,11 +9,12 @@ import os
 import sys
 import time
 
-from . import (checkpoint, claude_collector, codex_collector, grok_collector,
+from . import (antigravity_collector, checkpoint, claude_collector,
+               codex_collector, grok_collector, grok_sessions_collector,
                kimi_collector)
-from .db import open_db, refresh_pricing, utcnow_iso
-from .paths import (CLAUDE_ROOTS, CODEX_ROOTS, FLIGHTDECK_DIR, GROK_DB,
-                    KIMI_SESSIONS, HOME)
+from .db import backfill_null_models, open_db, refresh_pricing, utcnow_iso
+from .paths import (ANTIGRAVITY_BRAIN, CLAUDE_ROOTS, CODEX_ROOTS, FLIGHTDECK_DIR,
+                    GROK_DB, GROK_SESSIONS, KIMI_SESSIONS, HOME)
 
 SAVE_EVERY = 250  # files between checkpoint flushes (crash safety)
 LOCK_PATH = FLIGHTDECK_DIR / "collect.lock"
@@ -205,6 +206,44 @@ def _run_locked(full: bool = False, quiet: bool = False) -> dict:
     stats["by_source"]["grok"] = {"rows_new": n_grok}
     stats["rows"] += max(n_grok, 0)
     log(f"grok: {max(n_grok, 0)} new usage rows")
+
+    # --- Grok Build CLI (per-session usage.json; never written to grok.db) ---
+    # --- Antigravity CLI (per-step usage in brain/*/transcript chunks) ---
+    for label, files, parse, insert in (
+        ("grok-build", lambda: grok_sessions_collector.discover_files(GROK_SESSIONS),
+         grok_sessions_collector.parse_file, grok_sessions_collector.insert_rows),
+        ("antigravity", lambda: antigravity_collector.discover_files(ANTIGRAVITY_BRAIN),
+         lambda f: antigravity_collector.parse_file(f, ANTIGRAVITY_BRAIN),
+         antigravity_collector.insert_rows),
+    ):
+        n_files = n_rows = 0
+        for f in files():
+            try:
+                st = os.stat(f)
+            except OSError:
+                continue
+            key = str(f)
+            if checkpoint.file_unchanged(ck, key, st):
+                stats["files_skipped"] += 1
+                continue
+            rows = parse(f)
+            insert(conn, rows)
+            checkpoint.mark_file(ck, key, st)
+            n_files += 1
+            n_rows += len(rows)
+        conn.commit()
+        checkpoint.save(ck)
+        stats["files_scanned"] += n_files
+        stats["rows"] += n_rows
+        stats["by_source"][label] = {"files": n_files, "rows": n_rows}
+        log(f"{label}: {n_files} files parsed, {n_rows} usage rows")
+
+    # Model-less rows (Antigravity steps without "model", agentsview messages)
+    # take their session's model, so they neither price at $0 nor ship as unknown.
+    n_bf = backfill_null_models(conn)
+    stats["models_backfilled"] = n_bf
+    if n_bf:
+        log(f"backfilled model on {n_bf} model-less rows from their session")
 
     conn.close()
     stats["elapsed_s"] = round(time.time() - t0, 1)

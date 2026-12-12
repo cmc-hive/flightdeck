@@ -154,6 +154,7 @@ def gather(since: str = "24h", now: str | None = None, db_path=None) -> dict:
     deleg_total = _zero()          # rows from providers WITH a delegation dimension
     no_dim = _zero()               # rows from providers without one (codex, grok)
     no_dim_providers: set[str] = set()
+    no_dim_by_provider: dict[str, dict] = {}
 
     for r in cur:
         provider, account, model, side = r[0], r[1], r[2] or "?", r[3]
@@ -181,6 +182,7 @@ def gather(since: str = "24h", now: str | None = None, db_path=None) -> dict:
             _add(deleg_total, row, cost, est)
         else:
             _add(no_dim, row, cost, est)
+            _add(no_dim_by_provider.setdefault(provider, _zero()), row, cost, est)
             no_dim_providers.add(provider)
         _add(spend_architecture.setdefault(f"{provider}/{source}", _zero()), row, cost, est)
         _add(by_model_source.setdefault(f"{model}/{source}", _zero()), row, cost, est)
@@ -221,6 +223,13 @@ def gather(since: str = "24h", now: str | None = None, db_path=None) -> dict:
             "no_dimension_providers": sorted(no_dim_providers),
             "no_dimension_tokens": _billed_tokens(no_dim),
             "no_dimension_cost_usd": round(no_dim["cost_usd"], 4),
+            # each dimensionless provider (codex, grok, antigravity, kimi...)
+            # as its own row, never one lump
+            "no_dimension_by_provider": {
+                p: {"total_tokens": _billed_tokens(v), "cost_usd": round(v["cost_usd"], 4),
+                    "events": v["events"], "cost_is_estimate": v["cost_is_estimate"]}
+                for p, v in sorted(no_dim_by_provider.items())
+            },
             "note": "main/subagent shares are computed within `providers` only; "
                     "`no_dimension_providers` record no is_sidechain data, so "
                     "their tokens never enter the split's denominator",
@@ -322,9 +331,16 @@ def render_human(data: dict) -> str:
     if dele["no_dimension_tokens"]:
         out.append(
             f"    no delegation dimension ({', '.join(dele['no_dimension_providers'])}):"
-            f" {_fmt(dele['no_dimension_tokens'])} tok excluded from the split"
-            f" — of all tokens, subagent = {s['subagent_total']['token_share_all']:.1%}"
+            f" {_fmt(dele['no_dimension_tokens'])} tok excluded from the split — of all tokens, subagent = {s['subagent_total']['token_share_all']:.1%}"
         )
+        for prov, v in dele.get("no_dimension_by_provider", {}).items():
+            est = "*" if v["cost_is_estimate"] else ""
+            out.append(
+                f"      {prov:<12}{_fmt(v['total_tokens']):>16} tok   "
+                + "$" + f"{v['cost_usd']:>10,.2f}{est}   {_fmt(v['events'])} events"
+            )
+
+    _section_table(out, "by provider", data["by_provider"])
 
     _section_table(out, "spend architecture (provider x source)", data["spend_architecture"])
     _section_table(out, "model x source", data["by_model_source"])

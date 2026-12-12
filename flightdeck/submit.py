@@ -36,6 +36,34 @@ import uuid
 from pathlib import Path
 
 ENDPOINT = "https://www.viberank.app/api/submit"
+# viberank-cli login stores its API token here (packages/viberank-cli/lib/config.js:
+# CONFIG_DIR ~/.viberank, CONFIG_FILE config.json, key "token", 0600), and
+# VIBERANK_TOKEN in the environment wins over it. A token is what makes a
+# submission VERIFIED: the server then takes the identity from the token and
+# ignores X-GitHub-User (src/app/api/submit/route.ts). Header-only submissions
+# are stored unverified -- the reason cmc-hive shows no check.
+CONFIG_FILE = Path.home() / ".viberank" / "config.json"
+TOKEN_PREFIX = "vbr_"
+
+
+def looks_like_token(value) -> bool:
+    """Same shape check as viberank-cli: vbr_ + 43 url-safe base64 chars."""
+    if not isinstance(value, str) or not value.startswith(TOKEN_PREFIX):
+        return False
+    body = value[len(TOKEN_PREFIX):]
+    return len(body) == 43 and all(c.isalnum() or c in "-_" for c in body)
+
+
+def api_token():
+    """The viberank API token, or None. Never printed or logged."""
+    env = os.environ.get("VIBERANK_TOKEN")
+    if looks_like_token(env):
+        return env
+    try:
+        tok = json.loads(CONFIG_FILE.read_text()).get("token")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return tok if looks_like_token(tok) else None
 CLI_VERSION = "1.2.0"
 MACHINE_ID_FILE = Path.home() / ".viberank" / "machine-id"
 
@@ -60,15 +88,16 @@ def machine_id() -> str:
 
 def post(payload: dict, user: str, endpoint: str = ENDPOINT) -> dict:
     body = json.dumps(payload).encode()
-    req = urllib.request.Request(
-        endpoint, data=body, method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "X-GitHub-User": user,
-            "X-CLI-Version": CLI_VERSION,
-            "X-Machine-Id": machine_id(),
-        },
-    )
+    headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-User": user,
+        "X-CLI-Version": CLI_VERSION,
+        "X-Machine-Id": machine_id(),
+    }
+    token = api_token()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(endpoint, data=body, method="POST", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             return json.loads(resp.read().decode() or "{}")
@@ -91,6 +120,8 @@ def run(path: str | Path, user: str | None, confirmed: bool = False) -> dict:
         "cost": totals.get("totalCost", 0.0),
         "user": user,
         "payload": str(src),
+        "auth": ("viberank API token (verified)" if api_token()
+                 else "X-GitHub-User header only (UNVERIFIED - run 'npx viberank-cli login')"),
     }
     if not user:
         raise SystemExit(

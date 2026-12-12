@@ -440,8 +440,33 @@ def daily_series(conn, days: int = 30) -> list[tuple[str, int, int, int]]:
     return [(d, *agg[d]) for d in sorted(agg)[-days:]]
 
 
+PROVIDER_COLORS = {
+    "codex": "#3fb950", "grok": "#f85149", "antigravity": "#a371f7",
+    "kimi": "#db61a2", "gemini": "#58a6ff",
+}
+
+
+def daily_provider_series(conn, days: int = 30) -> dict:
+    """{day: {provider: tokens}} for providers WITHOUT a delegation dimension.
+
+    svg_chart draws these as one segment per provider (codex, grok, ...)
+    instead of a single anonymous "other" block.
+    """
+    tok = "input_tokens+output_tokens+cache_creation_tokens+cache_read_tokens"
+    deleg = sorted(delegating_providers(conn))
+    where = (f"provider NOT IN ({','.join('?' * len(deleg))})" if deleg else "0")
+    out: dict = {}
+    for d, prov, t in conn.execute(
+        f"""SELECT substr(ts,1,10) d, provider, SUM({tok}) FROM usage_events
+            WHERE ts IS NOT NULL AND {where} GROUP BY d, provider""", deleg):
+        if t:
+            out.setdefault(d, {})[prov] = t
+    keep = sorted(out)[-days:]
+    return {d: out[d] for d in keep}
+
+
 def svg_chart(series: list[tuple[str, int, int, int]], width: int = 800,
-              height: int = 200) -> str:
+              height: int = 200, others=None) -> str:
     """Stacked daily-token bars: main below, subagent above, then providers
     with no delegation dimension (codex, grok) as their own hue on top.
 
@@ -494,7 +519,19 @@ def svg_chart(series: list[tuple[str, int, int, int]], width: int = 800,
             parts.append(f"<rect class='s' x='{x:.1f}' y='{y(main+subs):.1f}' width='{w:.1f}' "
                          f"height='{h_sub:.1f}'><title>{day}: {_human(subs)} subagent"
                          f"</title></rect>")
-        if other:
+        if other and others and others.get(day):
+            stack = main + subs
+            for prov in sorted(others[day]):
+                v = others[day][prov]
+                if not v:
+                    continue
+                color = PROVIDER_COLORS.get(prov, "#8957e5")
+                parts.append(f"<rect class='o p-{prov}' style='fill:{color}' x='{x:.1f}' "
+                             f"y='{y(stack + v):.1f}' width='{w:.1f}' "
+                             f"height='{(v / peak) * plot_h:.1f}'>"
+                             f"<title>{day}: {_human(v)} {prov}</title></rect>")
+                stack += v
+        elif other:
             parts.append(f"<rect class='o' x='{x:.1f}' y='{y(main+subs+other):.1f}' "
                          f"width='{w:.1f}' height='{h_other:.1f}'>"
                          f"<title>{day}: {_human(other)} other providers "
@@ -506,7 +543,15 @@ def svg_chart(series: list[tuple[str, int, int, int]], width: int = 800,
               f"<text x='{pad_l+103}' y='{height-6}'>main</text>"
               f"<rect class='s' x='{pad_l+150}' y='{height-14}' width='9' height='9'/>"
               f"<text x='{pad_l+163}' y='{height-6}'>subagent</text>")
-    if has_other:
+    provs = sorted({p for d in (others or {}).values() for p, v in d.items() if v})
+    if has_other and provs:
+        lx = pad_l + 235
+        for prov in provs:
+            color = PROVIDER_COLORS.get(prov, "#8957e5")
+            legend += (f"<rect x='{lx}' y='{height-14}' width='9' height='9' style='fill:{color}'/>"
+                       f"<text x='{lx+13}' y='{height-6}'>{prov}</text>")
+            lx += 13 + 7 * len(prov) + 14
+    elif has_other:
         legend += (f"<rect class='o' x='{pad_l+235}' y='{height-14}' width='9' height='9'/>"
                    f"<text x='{pad_l+248}' y='{height-6}'>other providers "
                    f"(no delegation dimension)</text>")
@@ -528,7 +573,7 @@ def run(out_dir: str | Path, db_path=None, rank: int | None = None,
         written.append(str(p))
     series = daily_series(conn, days)
     chart = out / "usage.svg"
-    chart.write_text(svg_chart(series))
+    chart.write_text(svg_chart(series, others=daily_provider_series(conn, days)))
     written.append(str(chart))
     # Machine-readable metrics, so prose that quotes these numbers can be
     # regenerated rather than retyped. A README claiming to be live while

@@ -10,6 +10,12 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+# CACHE: ~/.grok/grok.db usage_events has NO cache columns (only input_tokens,
+# output_tokens, total_tokens, cost_micros -- see its schema), so the two cache
+# columns below are 0 by necessity, not by omission. Grok's cache reads live in
+# the Grok Build CLI's per-session usage.json files (cachedReadTokens /
+# cacheCreationTokens), collected by grok_sessions_collector.py as account_root
+# "grok-build". The two stores share no session ids, so nothing double-counts.
 INSERT_SQL = (
     "INSERT OR IGNORE INTO usage_events (provider, account_root, session_id, event_id,"
     " model, ts, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,"

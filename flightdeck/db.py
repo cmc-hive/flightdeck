@@ -190,6 +190,21 @@ PRICING_SEED: list[tuple] = [
      "Kimi K3 - platform.kimi.ai published card, verified 2026-08-14: $3.00 input / $0.30 cache-hit / $15.00 output. No separate cache-write rate is published.", '', ''),
     ('kimi', 0.6, 3.0, 0.15, 0.0, 0, "Kimi K2.5 - Moonshot published card, verified 2026-07-30. Cache-hit input quoted 0.10-0.16 across providers; 0.15 used.", '', ''),
     ('minimax', 0.24, 0.96, 0.024, 0.0, 0, "MiniMax M2.7 published - verified 2026-07-30. Cache read at the 10% convention.", '', ''),
+    # --- added 2026-12-12: models seen on this estate with no card (they priced at $0
+    # or fell to a generic estimate). Rates read off the published pages that day.
+    ('claude-haiku-5', 0.10, 0.50, 0.01, 0.125, 0, "Haiku 5.5 - Anthropic published card, verified 2026-12-12: 0.10 in / 0.50 out / 0.01 hits / 0.125 5m write for prompts up to 100K. Prompts over 100K bill 5x and are NOT modelled (no per-request prompt size on disk).", '', ''),
+    ('gemini-4-neon', 3.0, 15.0, 0.15, 3.75, 0, "Gemini 4 Neon - Google AI Studio paid tier, verified 2026-12-12: 3.00 in / 15.00 out / 0.15 cache. Cache write at Gemini 4's 1.25x-input rule (Antigravity records none).", '', ''),
+    ('gemini-4-hydrogen', 1.5, 7.5, 0.075, 1.875, 0, "Gemini 4 Hydrogen - Google AI Studio paid tier, verified 2026-12-12", '', ''),
+    ('gemini-4', 3.0, 15.0, 0.15, 3.75, 1, "fallback for other gemini-4-* (carbon etc.): Neon's card - Carbon's rate was not read", '', ''),
+    ('gpt-6-luna', 0.10, 0.50, 0.01, 0.125, 0, "OpenAI Standard list, verified 2026-12-12; cache write = 30m-write column", '', ''),
+    ('gpt-6.1-terra', 1.0, 5.0, 0.05, 1.25, 0, "OpenAI Standard list, verified 2026-12-12", '', ''),
+    ('gpt-6.2-sol', 2.0, 10.0, 0.10, 2.5, 0, "OpenAI Standard list, verified 2026-12-12", '', ''),
+    ('gpt-6.2-astra', 8.0, 40.0, 0.40, 10.0, 1, "Standard card not listed 2026-12-12: derived from its Fast-mode card (24/120/1.20/30) at Fast's 3x (gpt-6.2-sol is 6 fast vs 2 standard); equals gpt-6.3-astra Standard", '', ''),
+    ('gpt-6.3-astra', 8.0, 40.0, 0.40, 10.0, 0, "OpenAI Standard list, verified 2026-12-12", '', ''),
+    ('grok-4.7', 2.0, 6.0, 0.5, 0.0, 0, "xAI API card, verified 2026-12-12 (short context under 200K; long context 2x not modelled). Grok Build reports cost_micros, which wins over this row.", '', ''),
+    ('grok-4.6', 2.0, 6.0, 0.5, 0.0, 0, "xAI API card, verified 2026-12-12 (short context)", '', ''),
+    ('grok-4.5', 2.0, 6.0, 0.3, 0.0, 0, "xAI API card, verified 2026-12-12 (short context)", '', ''),
+    ('grok-4.3', 1.25, 2.5, 0.2, 0.0, 0, "xAI API card, verified 2026-12-12 (short context)", '', ''),
     ('claude-unknown', 5.0, 25.0, 0.5, 6.25, 1, "recovered rows w/o model; era's dominant tier (opus-4-6)", '', ''),
     ('gemini-3.1-pro', 1.25, 10.0, 0.125, 0.0, 1, "Gemini 3.1 Pro card not verified 2026-07-30 - needs a source", '', ''),
     ('gpt-5', 1.75, 14.0, 0.175, 2.1875, 1, "fallback for unlabelled gpt-5.x only; specific gpt-5.x rows are exact", '', ''),
@@ -327,3 +342,27 @@ def event_cost_usd(pricing: list[tuple], row: dict) -> tuple[float, bool]:
     # Priority/fast tier multiplies the whole request, every bucket alike.
     usd *= fast_multiplier(row.get("model"), row.get("service_tier"))
     return usd, bool(est)
+
+
+def backfill_null_models(conn: sqlite3.Connection) -> int:
+    """Give model-less rows their session's dominant model. Returns rows fixed.
+
+    A row with no model prices at $0 and ships to the leaderboard as "unknown",
+    yet every one found so far had siblings in the SAME (provider, session)
+    naming the model: Antigravity steps that omit "model", and agentsview
+    messages indexed without one. Only a session that names a model is
+    touched, so a genuinely unknown row stays NULL rather than being guessed.
+    Idempotent; run at the end of every collect.
+    """
+    sibling = (
+        "FROM usage_events s WHERE s.provider = usage_events.provider"
+        " AND s.session_id = usage_events.session_id"
+        " AND s.model IS NOT NULL AND s.model NOT IN ('', '<synthetic>')"
+    )
+    cur = conn.execute(
+        "UPDATE usage_events SET model = (SELECT s.model " + sibling +
+        " GROUP BY s.model ORDER BY COUNT(*) DESC, s.model LIMIT 1)"
+        " WHERE (model IS NULL OR model = '') AND EXISTS (SELECT 1 " + sibling + ")"
+    )
+    conn.commit()
+    return cur.rowcount or 0

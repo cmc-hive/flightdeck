@@ -33,8 +33,18 @@ from .db import open_db
 AGENTSVIEW_DB = HOME / ".agentsview" / "sessions.db"
 
 
-def _account_root(file_path: str | None) -> tuple[str, str]:
-    """(provider, account_root) from the indexed transcript path."""
+def _account_root(file_path: str | None, session_id: str = "") -> tuple[str, str]:
+    """(provider, account_root) from the indexed transcript path.
+
+    agentsview also indexes Codex and Gemini CLI sessions, which it ids as
+    "codex:<rollout>" / "gemini:<id>". Those were filed as provider "claude",
+    which mis-attributed them to Claude Code everywhere downstream.
+    """
+    sid = session_id or ""
+    if sid.startswith("codex:"):
+        return "codex", "agentsview"
+    if sid.startswith("gemini:"):
+        return "gemini", "agentsview"
     p = file_path or ""
     if ".claude-accounts/" in p:
         return "claude", p.split(".claude-accounts/", 1)[1].split("/", 1)[0] or "main"
@@ -85,6 +95,11 @@ def run(db_path=None, source: Path | None = None, months: list[str] | None = Non
         conn.execute("SELECT provider, session_id, event_id FROM usage_events")
     }
     fd_sessions = {s for (s,) in conn.execute("SELECT DISTINCT session_id FROM usage_events")}
+    # Codex rollouts the codex collector already holds (one rollout-total row
+    # each). agentsview's per-message copy of the same rollout would count the
+    # session twice.
+    codex_rollouts = {s for (s,) in conn.execute(
+        "SELECT DISTINCT session_id FROM usage_events WHERE provider = 'codex'")}
 
     where = "m.token_usage != '' AND m.timestamp != ''"
     params: list = []
@@ -112,8 +127,11 @@ def run(db_path=None, source: Path | None = None, months: list[str] | None = Non
             u = json.loads(usage_json)
         except (TypeError, ValueError):
             continue
-        provider, account_root = _account_root(file_path)
+        provider, account_root = _account_root(file_path, sid or "")
         root_session = resolve_session(cur, sid, cache)
+        if provider == "codex" and root_session[len("codex:"):] in codex_rollouts:
+            dup += 1
+            continue
         if not uuid:
             # agentsview's early rows (all of April 2026) predate it recording
             # source uuids, so there is no key to dedupe against a transcript.
@@ -124,7 +142,8 @@ def run(db_path=None, source: Path | None = None, months: list[str] | None = Non
                 continue
             uuid = f"av-ord:{ordinal}"
         key = (provider, root_session, uuid)
-        if key in existing:
+        # rows imported before the provider fix sit under provider "claude"
+        if key in existing or ("claude", root_session, uuid) in existing:
             dup += 1
             continue
         existing.add(key)
@@ -153,6 +172,8 @@ def run(db_path=None, source: Path | None = None, months: list[str] | None = Non
         _flush(conn, batch)
     if not dry_run:
         conn.commit()
+        from .db import backfill_null_models
+        backfill_null_models(conn)   # messages indexed without a model
     av.close()
     return {"found": True, "new_events": new, "already_present": dup,
             "skipped_no_uuid": no_uuid, "recovered_tokens": tokens,

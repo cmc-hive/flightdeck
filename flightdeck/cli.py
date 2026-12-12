@@ -109,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  payload : {s['payload']}")
         print(f"  content : {s['days']} days, {s['tokens']:,} tokens, ${s['cost']:,.2f}")
         print(f"  as user : {s['user']}")
+        print(f"  auth    : {s.get('auth')}")
         if not s["sent"]:
             print("\n  nothing sent. re-run with --yes to publish.")
             print("  what leaves this machine: daily token counts, model names, computed cost.")

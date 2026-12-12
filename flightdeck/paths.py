@@ -140,6 +140,8 @@ CODEX_ROOTS: list[tuple[Path, str]] = discover_codex_roots()
 # provider "claude"; this is the standalone CLI and lands as provider "kimi".
 KIMI_SESSIONS = HOME / ".kimi-code" / "sessions"
 GROK_DB = HOME / ".grok" / "grok.db"
+GROK_SESSIONS = HOME / ".grok" / "sessions"            # grok-build CLI, per-session usage.json
+ANTIGRAVITY_BRAIN = HOME / ".gemini" / "antigravity-cli" / "brain"
 
 
 def ensure_dirs() -> None:
