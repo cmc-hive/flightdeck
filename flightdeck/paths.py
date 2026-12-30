@@ -142,6 +142,7 @@ KIMI_SESSIONS = HOME / ".kimi-code" / "sessions"
 GROK_DB = HOME / ".grok" / "grok.db"
 GROK_SESSIONS = HOME / ".grok" / "sessions"            # grok-build CLI, per-session usage.json
 ANTIGRAVITY_BRAIN = HOME / ".gemini" / "antigravity-cli" / "brain"
+ANTIGRAVITY_APP_BRAIN = HOME / ".gemini" / "antigravity" / "brain"  # desktop app: same step records
 
 
 def ensure_dirs() -> None:

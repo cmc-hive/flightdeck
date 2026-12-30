@@ -13,7 +13,7 @@ from . import (antigravity_collector, checkpoint, claude_collector,
                codex_collector, grok_collector, grok_sessions_collector,
                kimi_collector)
 from .db import backfill_null_models, open_db, refresh_pricing, utcnow_iso
-from .paths import (ANTIGRAVITY_BRAIN, CLAUDE_ROOTS, CODEX_ROOTS, FLIGHTDECK_DIR,
+from .paths import (ANTIGRAVITY_APP_BRAIN, ANTIGRAVITY_BRAIN, CLAUDE_ROOTS, CODEX_ROOTS, FLIGHTDECK_DIR,
                     GROK_DB, GROK_SESSIONS, KIMI_SESSIONS, HOME)
 
 SAVE_EVERY = 250  # files between checkpoint flushes (crash safety)
@@ -161,7 +161,10 @@ def _run_locked(full: bool = False, quiet: bool = False) -> dict:
                 st = os.stat(f)
             except OSError:
                 continue
-            key = str(f)
+            # "codex-steps:" namespace: forces one full re-parse into per-step
+            # rows (dated when spent) for rollouts checkpointed under the old
+            # one-row-per-rollout scheme.
+            key = "codex-steps:" + str(f)
             if checkpoint.file_unchanged(ck, key, st):
                 stats["files_skipped"] += 1
                 continue
@@ -214,6 +217,9 @@ def _run_locked(full: bool = False, quiet: bool = False) -> dict:
          grok_sessions_collector.parse_file, grok_sessions_collector.insert_rows),
         ("antigravity", lambda: antigravity_collector.discover_files(ANTIGRAVITY_BRAIN),
          lambda f: antigravity_collector.parse_file(f, ANTIGRAVITY_BRAIN),
+         antigravity_collector.insert_rows),
+        ("antigravity-app", lambda: antigravity_collector.discover_files(ANTIGRAVITY_APP_BRAIN),
+         lambda f: antigravity_collector.parse_file(f, ANTIGRAVITY_APP_BRAIN),
          antigravity_collector.insert_rows),
     ):
         n_files = n_rows = 0

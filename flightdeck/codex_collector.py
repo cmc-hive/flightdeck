@@ -54,14 +54,37 @@ def rollout_id(path: Path) -> str:
     Falls back to the full stem when the name carries no UUID — still unique
     per file, which is the invariant that matters.
     """
-    m = _FILENAME_UUID.search(path.stem)
-    return m.group(1) if m else path.stem
+    stem = path.name
+    for suf in (".zst", ".jsonl"):
+        if stem.endswith(suf):
+            stem = stem[: -len(suf)]
+    m = _FILENAME_UUID.search(stem)
+    return m.group(1) if m else stem
 
 
 def discover_files(root: Path) -> Iterator[Path]:
     if not root.is_dir():
         return
-    yield from sorted(root.rglob("rollout-*.jsonl"))
+    # Older rollouts get zstd-compressed in place (rollout-*.jsonl.zst); they are
+    # the same runs, keyed by the same filename UUID, so reading both is safe.
+    yield from sorted(list(root.rglob("rollout-*.jsonl")) + list(root.rglob("rollout-*.jsonl.zst")))
+
+
+def _open_text(path: Path):
+    if path.name.endswith(".zst"):
+        import io
+        try:  # Python 3.14+
+            from compression import zstd
+            return io.TextIOWrapper(zstd.open(path, "rb"), encoding="utf-8", errors="replace")
+        except ImportError:  # launchd runs an older Python: use the zstd binary
+            import shutil, subprocess
+            exe = shutil.which("zstd") or "/opt/homebrew/bin/zstd"
+            try:
+                data = subprocess.run([exe, "-dc", str(path)], capture_output=True, check=True).stdout
+            except (subprocess.CalledProcessError, FileNotFoundError) as e:
+                raise OSError(f"cannot decompress {path}: {e}")
+            return io.StringIO(data.decode("utf-8", errors="replace"))
+    return open(path, "r", encoding="utf-8", errors="replace")
 
 
 def parse_file(path: Path) -> tuple[dict | None, dict | None, list[dict]]:
@@ -79,7 +102,9 @@ def parse_file(path: Path) -> tuple[dict | None, dict | None, list[dict]]:
     service_tier: str | None = None
     images = 0
     samples: list[dict] = []
-    fh = open(path, "r", encoding="utf-8", errors="replace")
+    turns: list[dict] = []
+    prev = {"input": 0, "cached": 0, "output": 0, "reasoning": 0}
+    fh = _open_text(path)
     with fh:
         for line in fh:
             if not line.startswith("{"):
@@ -107,6 +132,22 @@ def parse_file(path: Path) -> tuple[dict | None, dict | None, list[dict]]:
             elif t == "event_msg" and payload.get("type") == "token_count":
                 last_tc = payload
                 last_ts = o.get("timestamp")
+                # Date usage when it was SPENT: one row per cumulative step,
+                # carrying the delta since the previous step. A single row per
+                # rollout put a multi-day session's whole burn on its last day.
+                # Deltas are signed so they telescope to the final cumulative
+                # exactly -- the per-rollout total is unchanged by construction.
+                _i = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+                _tu = _i.get("total_token_usage") if isinstance(_i.get("total_token_usage"), dict) else None
+                if _tu:
+                    cur = {"input": int(_tu.get("input_tokens") or 0),
+                           "cached": int(_tu.get("cached_input_tokens") or 0),
+                           "output": int(_tu.get("output_tokens") or 0),
+                           "reasoning": int(_tu.get("reasoning_output_tokens") or 0)}
+                    d = {k: cur[k] - prev[k] for k in cur}
+                    if any(d.values()):
+                        turns.append({"ts": last_ts, "seq": len(turns), **d})
+                    prev = cur
                 # Keep EVERY rate_limits reading, not just the final one: the
                 # series is what turns "19% right now" into "19% and climbing
                 # at N%/hr", which is the only form that predicts the wall.
@@ -157,6 +198,7 @@ def parse_file(path: Path) -> tuple[dict | None, dict | None, list[dict]]:
         "cost_micros": None,
         "service_tier": service_tier,
         "images": images,
+        "turns": turns,
     }
     snapshot = None
     rl = last_tc.get("rate_limits")
@@ -175,6 +217,27 @@ REPLACE_SQL = (
 
 
 def insert_row(conn, row: dict, account: str = "codex") -> None:
+    """Replace every row for this rollout with its per-step rows.
+
+    Falls back to the single rollout-total row when no step carried usage.
+    The DELETE first removes the legacy rollout-total row (and any stale step
+    rows) so nothing is counted twice.
+    """
+    turns = row.get("turns") or []
+    if turns:
+        conn.execute("DELETE FROM usage_events WHERE provider='codex' AND session_id=?",
+                     (row["session_id"],))
+        for i, t in enumerate(turns):
+            conn.execute(
+                REPLACE_SQL,
+                (
+                    "codex", account, row["session_id"], f"step-{t['seq']}", row["model"],
+                    t["ts"], t["input"] - t["cached"], t["output"], 0, t["cached"],
+                    0, 0, t["reasoning"], 0, None, row["cwd"], None,
+                    row.get("service_tier"), row.get("images", 0) if i == len(turns) - 1 else 0,
+                ),
+            )
+        return
     conn.execute(
         REPLACE_SQL,
         (
