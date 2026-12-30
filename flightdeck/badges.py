@@ -211,9 +211,18 @@ def collect_metrics(conn, rank: int | None = None, tier: str | None = None,
     # The elastic RANGE is the story, not a single maximum. Between waves the
     # swarm sits at zero — nothing idles, nothing is paid for. During one it
     # runs in the hundreds. Quote both ends.
-    wave_sizes = [s["agents"] for (d,) in conn.execute(
-        "SELECT DISTINCT substr(ts,1,10) FROM usage_events WHERE ts >= ?", (since,))
-        if (s := swarm_day(conn, d))["peak"] >= 50]
+    # A wave day is a HIGH-USE day: one that ran at least a quarter of the
+    # window's busiest day's agents. The old test (peak concurrency >= 50)
+    # admitted a single day in Dec 2026, so the "range" read 342-342. Always
+    # keep at least the top three days so the range is a range.
+    day_agents = sorted((swarm_day(conn, d)["agents"] for (d,) in conn.execute(
+        "SELECT DISTINCT substr(ts,1,10) FROM usage_events WHERE ts >= ?", (since,))),
+        reverse=True)
+    day_agents = [a for a in day_agents if a > 0]
+    top = day_agents[0] if day_agents else 0
+    wave_sizes = [a for a in day_agents if a >= top / 4] or day_agents
+    if len(wave_sizes) < 3:
+        wave_sizes = day_agents[:3]
     wave_days = len(wave_sizes)
     wave_min = min(wave_sizes) if wave_sizes else 0
     wave_max = max(wave_sizes) if wave_sizes else 0
